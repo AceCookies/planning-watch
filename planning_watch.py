@@ -491,9 +491,9 @@ def fetch_notes(session: requests.Session) -> list[dict]:
     return notes
 
 
-def download_note_pdf(session: requests.Session, fichier: str) -> bytes | None:
+def download_note_pdf(session: requests.Session, num: str, fichier: str = "") -> bytes | None:
     try:
-        r = session.get(NOTES_DOC_URL + fichier, timeout=60)
+        r = session.get(NOTES_DOC_URL + num, timeout=60)
         r.raise_for_status()
         if r.content[:4] == b"%PDF":
             log.info("PDF %s téléchargé (%d Ko).", fichier, len(r.content) // 1024)
@@ -524,7 +524,7 @@ def mark_note_read(session: requests.Session, id_note: str) -> bool:
 
 def send_note(session: requests.Session, note: dict) -> None:
     """Envoie une note sur Discord (+ email) avec le PDF en pièce jointe."""
-    pdf = download_note_pdf(session, note["fichier"])
+    pdf = download_note_pdf(session, note["id"], note["fichier"])
     ping = ping_prefix() if DISCORD_PING else ""
     entete = f"{ping}\n" if ping else ""
 
