@@ -19,7 +19,47 @@ PRIME_HABILLAGE = 2.16                # par jour travaillé
 HEURES_CONTRAT = 151.67               # mensualisation temps plein
 TAUX_NET = 0.828                      # ratio net/brut calibré sur 20 bulletins réels (80-87%)
 
+MAJ_FERIE = TAUX_HORAIRE * 1.00       # +100 % (jour férié travaillé)
+
 TIME_RE = re.compile(r"(\d{1,2}):(\d{2})\s*-\s*(\d{1,2}):(\d{2})")
+
+
+def _paques(annee: int) -> date:
+    """Dimanche de Pâques (algorithme de Butcher)."""
+    a = annee % 19
+    b = annee // 100
+    c = annee % 100
+    d = b // 4
+    e = b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i = c // 4
+    k = c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    mois = (h + l - 7 * m + 114) // 31
+    jour = ((h + l - 7 * m + 114) % 31) + 1
+    return date(annee, mois, jour)
+
+
+def jours_feries(annee: int) -> set:
+    """Ensemble des jours fériés légaux français (métropole) pour une année."""
+    from datetime import timedelta
+    paques = _paques(annee)
+    return {
+        date(annee, 1, 1),            # Jour de l'an
+        paques + timedelta(days=1),   # Lundi de Pâques
+        date(annee, 5, 1),            # Fête du travail
+        date(annee, 5, 8),            # Victoire 1945
+        paques + timedelta(days=39),  # Ascension
+        paques + timedelta(days=50),  # Lundi de Pentecôte
+        date(annee, 7, 14),           # Fête nationale
+        date(annee, 8, 15),           # Assomption
+        date(annee, 11, 1),           # Toussaint
+        date(annee, 11, 11),          # Armistice
+        date(annee, 12, 25),          # Noël
+    }
 
 
 def _mins(h, m):
@@ -73,6 +113,8 @@ def previsionnel_mois(state: dict, annee: int, mois: int) -> dict:
     h_formation = 0.0
     h_nuit = 0.0
     h_dimanche = 0.0
+    h_ferie = 0.0         # heures travaillées un jour férié (majoration +100%)
+    jours_feries_trav = 0
     paniers = 0
     jours_connus = 0      # jours du mois présents dans le planning
     jours_restants = 0    # jours du mois pas encore dans le planning
@@ -84,6 +126,7 @@ def previsionnel_mois(state: dict, annee: int, mois: int) -> dict:
     import calendar
     nb_jours = calendar.monthrange(annee, mois)[1]
     aujourdhui = date.today()
+    feries = jours_feries(annee)
 
     for dd in range(1, nb_jours + 1):
         d = date(annee, mois, dd)
@@ -113,17 +156,35 @@ def previsionnel_mois(state: dict, annee: int, mois: int) -> dict:
         h_nuit += info["nuit"]
         if d.weekday() == 6:   # dimanche
             h_dimanche += info["duree"]
+        if d in feries:        # jour férié travaillé → majoration +100%
+            h_ferie += info["duree"]
+            jours_feries_trav += 1
         detail.append((ds, info["code"], info["duree"]))
 
     h_total = h_travail + h_formation
 
     # --- Calcul salaire ---
+    # Le salaire de base est mensualisé (151,67h), il ne bouge pas avec les CP :
+    # un jour de congé payé est indemnisé au même niveau qu'un jour travaillé,
+    # donc le base reste identique. Les CP "remplacent" juste des jours travaillés
+    # (d'où moins de paniers/nuit/dim ces jours-là), sans baisser le salaire de base.
     base = HEURES_CONTRAT * TAUX_HORAIRE
     mn = h_nuit * MAJ_NUIT
     md = h_dimanche * MAJ_DIMANCHE
+    mf = h_ferie * MAJ_FERIE          # majoration férié +100%
     pan = paniers * PANIER
     hab = paniers * PRIME_HABILLAGE
-    brut = base + mn + md + pan + hab
+
+    # Retenue maladie : chaque jour ML retire ~1 journée de salaire de base
+    # (le bulletin l'applique via "RETENUE ABSENCE MALADIE"). Les IJSS/maintien
+    # employeur compensent en partie, mais sur la fiche de paie brute la retenue
+    # apparaît. ~1 jour = base mensuel / 30 jours ouvrés moyens.
+    RETENUE_ML_JOUR = round(HEURES_CONTRAT * TAUX_HORAIRE / 30, 2)  # ≈ 71,7€/jour... ajusté ci-dessous
+    # Calibré sur bulletin réel : 2 jours ML = -223,60€ => ~111,80€/jour
+    RETENUE_ML_JOUR = 111.80
+    retenue_ml = jours_maladie * RETENUE_ML_JOUR
+
+    brut = base + mn + md + mf + pan + hab - retenue_ml
     net = brut * TAUX_NET
 
     return {
@@ -137,13 +198,17 @@ def previsionnel_mois(state: dict, annee: int, mois: int) -> dict:
         "h_total": round(h_total, 1),
         "h_nuit": round(h_nuit, 1),
         "h_dimanche": round(h_dimanche, 1),
+        "h_ferie": round(h_ferie, 1),
+        "jours_feries_trav": jours_feries_trav,
         "paniers": paniers,
         "lignes": {
             "base": round(base, 2),
             "maj_nuit": round(mn, 2),
             "maj_dimanche": round(md, 2),
+            "maj_ferie": round(mf, 2) if h_ferie else 0,
             "paniers": round(pan, 2),
             "habillage": round(hab, 2),
+            "retenue_ml": round(-retenue_ml, 2) if jours_maladie else 0,
         },
         "brut": round(brut, 2),
         "net_estime": round(net, 2),
@@ -151,8 +216,11 @@ def previsionnel_mois(state: dict, annee: int, mois: int) -> dict:
         "jours_cp": jours_cp,
         "jours_maladie": jours_maladie,
         "jours_absence": jours_absence,
-        # Fiabilité : "bonne" si mois standard, "reduite" si CP/absence (paiements à part)
-        "fiabilite": "reduite" if (jours_cp or jours_absence) else ("moyenne" if jours_maladie else "bonne"),
+        # Fiabilité :
+        #  - "bonne"   : mois standard, estimation fiable
+        #  - "moyenne" : CP (base maintenu, mais indemnité précise à confirmer) ou maladie (retenue estimée)
+        #  - "reduite" : absences non payées ou cas complexes
+        "fiabilite": "reduite" if jours_absence else ("moyenne" if (jours_cp or jours_maladie) else "bonne"),
     }
 
 
