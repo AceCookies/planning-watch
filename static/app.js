@@ -258,14 +258,14 @@ function changements() {
 
 function ouvrirFiche(d) {
   const j = parJour().get(d), modifs = E.planning.modifs.filter(m => m.d === d);
-  const cat = j ? j.cat : 'inconnu', src = { r: 'Relevé officiel', p: 'Planning publié', v: 'Prédiction' };
+  const cat = j ? j.cat : 'inconnu', src = { r: 'Relevé officiel', b: 'Relevé provisoire', p: 'Planning publié', v: 'Prédiction' };
   const codes = (j && j.codes || []);
   $('#fiche').innerHTML = sur(h`<div class="fiche" data-cat="${cat}"><div class="tete"><div class="carre">${ic(ICONES[cat])}</div><div><h2>${Maj(long(d))}</h2><div class="txt">${NOMS[cat]}${j && j.ferie ? `, férié (${j.ferie})` : ''}</div></div>
       <button class="b nu rond ferme" data-a="fermer" aria-label="Fermer">${ic('croix')}</button></div>
     ${j && j.deb ? piste(j) : ''}
     <dl>${j && j.deb ? h`<dt>Horaire</dt><dd class="num">${j.blocs ? j.blocs.map(b => b.join(' – ')).join(', ') : `${j.deb} – ${j.fin}`}</dd>` : ''}
       ${j && j.h ? h`<dt>Durée</dt><dd>${hm(j.h)}</dd>` : ''}${j && j.n ? h`<dt>Heures de nuit</dt><dd>${hm(j.n)}</dd>` : ''}
-      ${j ? h`<dt>Source</dt><dd>${src[j.src]}</dd>` : ''}</dl>
+      ${j ? h`<dt>Source</dt><dd>${src[j.src]}</dd>` : ''}${j && j.rel ? h`<dt>Sur le relevé ${info('Le relevé d\'activité suit le planning avec une ou deux semaines de retard. Je le reprends quand le mois est soldé, vers le 20 du mois suivant.')}</dt><dd>${j.rel}, pas encore à jour</dd>` : ''}</dl>
     ${codes.length ? h`<div class="bloc">${codes.map(c => h`<div class="item"><span class="etiq x">${c}</span><div class="corps sous" style="margin:3px 0 0">${fr(E.codes[c]) || 'Code inconnu, demande sa signification à la planification.'}</div></div>`)}</div>` : ''}
     ${modifs.length ? h`<h3 class="aide bloc">Historique de cette journée</h3><div class="liste bloc">${modifs.map(m => h`<div class="item"><div class="corps"><div class="avant-apres num"><s>${m.avant}</s>${ic('fleche')}<b>${m.apres}</b></div><div class="sous">vu ${quand(m.vu)}</div><div class="etiqs">${etiqsModif(m)}</div>${m.court && !m.code48 ? h`<p class="aide" style="margin-top:8px">${SANS_CODE}</p>` : ''}</div></div>`)}</div>` : ''}</div>`);
   $('#fiche').showModal();
@@ -350,7 +350,7 @@ function controles() {
           <p class="aide bloc">${c.etat === 'inconnu' ? `Il me manque des heures pour ce mois (${c.connus} jours connus sur ${c.total}) : le relevé d'activité n'est pas encore là.` : c.officiel ? 'Heures prises sur ton relevé officiel.' : 'Heures prises sur ton planning, le relevé officiel n\'est pas encore là.'}
           ${c.net_juste ? 'Du brut au net, le bulletin tombe juste.' : `Du brut au net, je trouve ${eur(c.net_recalcule)} : à vérifier.`}
           ${c.primes.length ? `Aussi versé : ${c.primes.map(p => `${p.nom.toLowerCase()} ${eur(p.e)}`).join(', ')}.` : ''}
-          ${c.lignes.some(l => l.cle === 'decalage' && l.etat === 'moins') ? `Jours concernés par la prime de décalage : ${c.decalages.map(jm).join(', ')}.` : ''}</p></div></details>`; })}</div>
+          ${c.lignes.some(l => l.cle === 'decalage' && l.etat === 'moins') ? `Jours concernés par la prime de décalage : ${c.decalages.map(jm).join(', ').replace(/\.$/, '')}.` : ''}</p></div></details>`; })}</div>
     ${C.length > 6 ? h`<button class="b petit bloc" data-a="tous-ctrl">${ui.tousCtrl ? 'Réduire' : `Voir les ${C.length} mois`}</button>` : ''}</section>`;
 }
 

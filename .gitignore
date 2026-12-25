@@ -30,3 +30,4 @@
 !static/*
 !docs/
 !docs/*.png
+!docs/*.svg

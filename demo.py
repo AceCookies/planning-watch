@@ -107,7 +107,9 @@ def _releves(jours: dict, regl: dict) -> dict:
             "prevu": plages or ([["05:00", "12:30"]] if j.genre == "maladie" else []), "fait": plages,
             "h": round(j.heures, 3), "hp": round(j.heures, 3), "nuit": round(j.nuit, 3), "dimanche": round(j.dimanche, 3),
             "ferie": round(j.ferie, 3), "abs": round(j.absence, 3), "panier": int(j.travaille), "codes": j.codes}
-        out["mois"].setdefault(d.isoformat()[:7], {"edition": "", "total": None, "fichier": "demo"})
+        solde = (d.replace(day=28) + timedelta(days=28)).replace(day=25)        # le 25 du mois suivant
+        out["mois"].setdefault(d.isoformat()[:7], {"edition": min(solde, AUJOURDHUI).isoformat() + "T08:00",
+                                                   "total": None, "fichier": "demo"})
     return out
 
 

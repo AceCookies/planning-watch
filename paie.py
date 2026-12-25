@@ -115,6 +115,8 @@ class Jour:
     absence: float = 0.0            # heures d'absence comptées
     source: str = "planning"        # releve | planning | prevision
     prevu_on: bool = None           # le planning d'origine prévoyait-il de travailler ?
+    definitif: bool = False         # relevé d'un mois soldé
+    releve: str = ""                # ce que dit le relevé quand il n'est pas à jour
 
     @property
     def travaille(self) -> bool:
@@ -243,7 +245,7 @@ def variables(jours: dict, a: int, m: int, solidarite: bool = True) -> dict:
             v["prevus"] += 1
         else:
             v["connus"] += 1
-            v["releve"] += j.source == "releve"
+            v["releve"] += j.source == "releve" and j.definitif
         if j.travaille:
             v["heures"] += j.heures
             v["nuit"] += j.nuit

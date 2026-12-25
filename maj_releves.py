@@ -26,6 +26,7 @@ log = logging.getLogger("planning_watch.releves")
 FICHIER = "releves.json"
 DOSSIER = "releves"
 ID_MIN, ID_MAX, TROU_MAX = 150, 400, 14   # plage d'identifiants testée sur le site
+SOLDE_LE = 20                   # jour du mois suivant à partir duquel un relevé est à jour
 
 D = r"\d{2}/\d{2}/\d{4}"
 COLONNES = ["Date", "Prev", "HPRE", "Vac", "HW", "Nuit", "Dimanche", "Férié", "ABS", "Panier", "IK", "HAB"]
@@ -115,6 +116,17 @@ def _codes(jour: dict, texte: str) -> None:
             jour["codes"].append(mot)
 
 
+def definitif(mois: str, edition: str) -> bool:
+    """
+    Le relevé d'un mois se remplit avec une ou deux semaines de retard sur le planning :
+    imprimé trop tôt, il montre encore les anciens horaires. Il ne fait foi qu'une fois
+    le mois soldé, vers le 20 du mois suivant.
+    """
+    a, m = int(mois[:4]), int(mois[5:])
+    a, m = (a + 1, 1) if m == 12 else (a, m + 1)
+    return (edition or "") >= f"{a}-{m:02d}-{SOLDE_LE:02d}"
+
+
 def charger() -> dict:
     d = stockage.lire_json(FICHIER, {}) or {}
     return d if isinstance(d, dict) else {}
@@ -153,17 +165,22 @@ def importer(tout: bool = False) -> int:
 
 
 def telecharger(session, base_url: str, complet: bool = False) -> int:
-    """Télécharge les relevés manquants, et rafraîchit les deux derniers."""
+    """Télécharge les relevés manquants, et rafraîchit ceux qui ne sont pas encore définitifs."""
     dossier = stockage.chemin(DOSSIER)
     dossier.mkdir(exist_ok=True)
     connus = sorted(int(m[1]) for m in (re.match(r"releve_(\d+)\.pdf$", f.name) for f in dossier.glob("*.pdf")) if m)
+    fin = 0
     if connus and not complet:
-        a_voir = connus[-2:] + list(range(connus[-1] + 1, connus[-1] + 1 + TROU_MAX))
+        fin = connus[-1]
+        recents = sorted((charger().get("mois") or {}).items())[-4:]
+        provisoires = {int(n[1]) for m, i in recents if not definitif(m, i.get("edition"))
+                       for n in [re.match(r"releve_(\d+)\.pdf$", i.get("fichier") or "")] if n}
+        a_voir = sorted(provisoires | set(connus[-2:])) + list(range(fin + 1, fin + 1 + TROU_MAX))
     else:
         a_voir = range(ID_MIN, ID_MAX + 1)
     nb, dernier, erreurs = 0, None, 0
     for i in a_voir:
-        if dernier is not None and i - dernier > TROU_MAX:
+        if dernier is not None and i - max(dernier, fin) > TROU_MAX:
             break
         try:
             r = session.get(f"{base_url}/personnel/v2/visuRelevev3.php?id={i}", timeout=20)

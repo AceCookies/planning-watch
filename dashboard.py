@@ -64,7 +64,7 @@ def categorie(j) -> str:
 # ---------------------------------------------------------------------------
 
 def _jour(j, ctx) -> dict:
-    o = {"d": j.d.isoformat(), "cat": categorie(j), "src": {"releve": "r", "planning": "p", "prevision": "v"}[j.source]}
+    o = {"d": j.d.isoformat(), "cat": categorie(j), "src": {"releve": "r" if j.definitif else "b", "planning": "p", "prevision": "v"}[j.source]}
     if j.plages and (j.travaille or j.genre == "maladie"):
         o.update(deb=_hhmm(j.plages[0][0]), fin=_hhmm(j.plages[-1][1]),
                  a=j.plages[0][0], b=j.plages[-1][1])
@@ -77,6 +77,8 @@ def _jour(j, ctx) -> dict:
         o["codes"] = codes
     if j.genre in ("autre", "cp"):
         o["txt"] = j.texte
+    if j.releve and j.d <= ctx.auj:
+        o["rel"] = j.releve
     f = paie.ferie(j.d)
     if f:
         o["ferie"] = f

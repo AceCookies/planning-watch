@@ -223,7 +223,8 @@ button.item:hover .tit{color:#fff}
 .colonnes button i{width:min(24px,72%);border-radius:4px 4px 0 0;background:var(--accent);display:block;min-height:2px}
 .colonnes button:hover i,.colonnes button:focus-visible i{background:var(--accent2)}
 .colonnes button.creuse i{background:none;border:1.5px dashed var(--accent2);border-bottom:0}
-.colonnes button b{position:absolute;font-size:13px;font-weight:600;color:var(--texte);white-space:nowrap}
+.colonnes button b{position:absolute;z-index:1;font-size:13px;font-weight:600;line-height:17px;color:var(--texte);white-space:nowrap;background:var(--carte);border-radius:4px;padding:0 3px}
+.colonnes button:last-child b{right:0}
 .colonnes .p2{background:#cfc3ff}
 .colonnes button.nc{align-items:center;color:var(--muet)}
 .serre .colonnes{height:170px}.serre .colx span:nth-child(even){visibility:hidden}.serre .colx span{overflow:visible;white-space:nowrap}

@@ -2,8 +2,10 @@
 """
 contexte.py — Rassemble toutes les sources pour savoir ce qu'on sait de chaque jour.
 
-Du plus sûr au moins sûr : relevé officiel, planning publié, historique des
-changements, puis prédiction par la rotation de 8 semaines.
+Du plus sûr au moins sûr : relevé officiel d'un mois soldé, planning publié,
+historique des changements, puis prédiction par la rotation de 8 semaines.
+Le relevé d'un mois en cours, lui, est en retard sur le planning : il ne sert
+que pour les jours passés dont on n'a pas le planning.
 """
 
 import csv
@@ -21,10 +23,15 @@ ETAT = "planning_state.json"
 ARCHIVE = "planning_archive.json"
 HISTORIQUE = "historique_complet.csv"
 HORIZON = 63                    # nombre de jours prédits après le planning publié
+RETARD = 15                     # jours de retard possibles du relevé sur le planning
 
 
 def _d(s: str) -> date:
     return datetime.strptime(s, "%d/%m/%Y").date()
+
+
+def _recule(edition: str, jours: int) -> str:
+    return (datetime.fromisoformat(edition) - timedelta(days=jours)).isoformat()
 
 
 def changements() -> list:
@@ -97,15 +104,21 @@ class Contexte:
 
         editions = {m: (i.get("edition") or "") for m, i in (self.releves.get("mois") or {}).items()}
         for k, r in (self.releves.get("jours") or {}).items():
-            d = date.fromisoformat(k)
+            d, edition = date.fromisoformat(k), editions.get(k[:7], "")
             j = paie.jour_releve(d, r)
             j.prevu_on = bool(r["prevu"])
+            j.definitif = maj_releves.definitif(k[:7], edition)
             p = self.jours.get(d)
-            if p is not None:
-                plus_recent = vu_le.get(d, "") > (editions.get(k[:7]) or "9999")
-                if plus_recent and p.plages != j.plages and p.genre != "inconnu":
-                    continue                       # le planning a bougé après l'édition du relevé
+            if p is not None and p.genre != "inconnu":
+                pareil = p.plages == j.plages
+                if not j.definitif or (not pareil and vu_le.get(d, "") > _recule(edition, RETARD)):
+                    # Le relevé n'a pas encore suivi les derniers changements : le planning a raison.
+                    p.prevu_on = j.prevu_on
+                    p.releve = "" if pareil or j.genre == p.genre == "repos" else (j.texte or "OFF")
+                    continue
                 j.codes += [c for c in p.codes if c not in j.codes]
+            elif not j.definitif and d > self.auj:
+                continue                           # jour à venir pas encore publié : le relevé n'en sait rien
             self.jours[d] = j
 
     # --- Prédiction ---------------------------------------------------------
