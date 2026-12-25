@@ -1,1 +1,285 @@
-en edit...
+<div align="center">
+
+# 🛡️ planning-watch
+
+### Ton planning de travail, surveillé et automatisé
+
+Reçois une alerte à **chaque changement**, synchronise tout dans ton **agenda**,
+et garde un œil sur ta **paie** — sans jamais y penser.
+
+<br>
+
+![Python](https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white)
+![Statut](https://img.shields.io/badge/statut-en%20production-2ecc71?style=for-the-badge)
+![Auto](https://img.shields.io/badge/100%25-automatique-blue?style=for-the-badge)
+
+<br>
+
+[**Ce que ça fait**](#-ce-que-ça-fait) ·
+[**Aperçu**](#️-aperçu) ·
+[**Installation**](#-installation-en-6-étapes) ·
+[**Mise à jour**](#-mettre-à-jour) ·
+[**Sécurité**](#-confidentialité--sécurité)
+
+</div>
+
+---
+
+## 📖 En deux mots
+
+**planning-watch** se connecte à ton site du personnel, surveille ton planning
+en continu, et agit pour toi :
+
+> 🔔 Un créneau change ? → **tu es prévenu dans la minute** (Discord + email)
+> 📅 Un nouveau jour tombe ? → **il apparaît dans ton Google Agenda**
+> 📄 Une note de service arrive ? → **tu la reçois avec son PDF**
+> 💰 Fin du mois ? → **ton salaire estimé est déjà calculé**
+
+Le tout tourne **tout seul**, 4 fois par jour, 7 jours sur 7, sur un petit serveur.
+Tu n'as plus jamais à aller vérifier ton planning à la main.
+
+---
+
+## ✨ Ce que ça fait
+
+| | Fonction | En clair |
+|:---:|---|---|
+| 🔔 | **Alertes instantanées** | Discord + email dès qu'un horaire bouge ou qu'une note arrive |
+| 📅 | **Sync agenda** | Chaque vacation ajoutée à Google Agenda, avec une couleur par type |
+| 📄 | **Notes de service** | Récupérées, archivées et notifiées — PDF joint inclus |
+| 💰 | **Salaire estimé** | Le net du mois en cours, calculé depuis les horaires déjà connus |
+| 🔍 | **Contrôle de paie** | Compare ton bulletin aux heures réellement travaillées |
+| 🔮 | **Prédiction** | Anticipe tes jours ON/OFF et créneaux via le cycle de rotation |
+| 🖥️ | **Dashboard web** | Une interface claire à onglets, protégée par mot de passe |
+
+---
+
+## 🖼️ Aperçu
+
+Le dashboard réunit tout sur **une page, en 4 onglets.**
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 📋 Planning
+Calendrier mensuel lisible. Une **ligne rouge** sépare ton planning réel
+(publié) de la prédiction (en pointillés).
+
+![Planning](docs/tab_planning.png)
+
+</td>
+<td width="50%" valign="top">
+
+### 💰 Paie
+Ton salaire estimé du mois + le contrôle de chaque paie passée,
+avec un verdict clair : conforme ✅ ou à vérifier ⚠️.
+
+![Paie](docs/tab_paie.png)
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+
+### 📝 Notes
+L'historique de tes notes de service, rangées par type
+(paie, consignes, codes…).
+
+![Notes](docs/tab_notes.png)
+
+</td>
+<td width="50%" valign="top">
+
+### 📊 Stats
+Les tendances : fréquence des changements, répartition de tes
+créneaux et horaires.
+
+![Stats](docs/tab_stats.png)
+
+</td>
+</tr>
+</table>
+
+---
+
+## 🚀 Installation en 6 étapes
+
+> ### ⏱️ Compte ~10 minutes
+> **Il te faut :** un serveur Linux allumé en permanence (VPS, Raspberry Pi,
+> mini-PC, homelab…) avec **Python 3.10+** et **git** installés.
+
+<br>
+
+### 1️⃣ · Récupérer le code
+
+```bash
+git clone https://github.com/AceCookies/planning-watch.git
+cd planning-watch
+```
+
+### 2️⃣ · Préparer l'environnement Python
+
+```bash
+python3 -m venv venv
+source venv/bin/activate
+pip install requests beautifulsoup4 pdfplumber python-dotenv \
+            google-auth google-auth-oauthlib google-api-python-client
+```
+
+### 3️⃣ · Configurer *(l'étape qui compte)*
+
+```bash
+cp .env.example .env
+nano .env     # ✏️ remplis avec tes infos
+```
+
+<details>
+<summary><b>📝 Clique ici pour voir ce que contient le <code>.env</code></b></summary>
+
+<br>
+
+| Variable | À remplir avec |
+|---|---|
+| `SITE_URL` · `SITE_LOGIN` · `SITE_PASSWORD` | L'adresse et tes identifiants du site du personnel |
+| `DISCORD_WEBHOOK_URL` | L'URL d'un webhook Discord — *salon → Intégrations → Webhooks → Nouveau* |
+| `SMTP_HOST` · `SMTP_USER` · `SMTP_PASSWORD` · `EMAIL_TO` | Ton serveur mail *(Gmail : un **mot de passe d'application**)* |
+| `GCAL_CALENDAR_ID` | `primary` pour ton agenda principal |
+| `DASHBOARD_USER` · `DASHBOARD_PASSWORD` | Un login/mot de passe pour protéger ton dashboard |
+
+> 💡 Tout est optionnel sauf le site : pas de Discord ? Laisse vide, tu auras
+> juste l'email. Pas d'agenda ? Mets `GCAL_ENABLED=false`.
+
+</details>
+
+### 4️⃣ · Connecter Google Agenda *(optionnel)*
+
+<details>
+<summary><b>📅 Clique ici pour les étapes Google</b></summary>
+
+<br>
+
+1. Récupère un fichier **`oauth_client.json`** depuis
+   [Google Cloud Console](https://console.cloud.google.com) *(API Calendar activée)*
+   et dépose-le dans le dossier.
+2. Lance une première fois : `python3 planning_watch.py`
+3. Suis le lien affiché, autorise l'accès → un `token.json` se crée tout seul. ✅
+
+> ⏭️ Pas besoin de l'agenda ? Saute cette étape, mets `GCAL_ENABLED=false`
+> dans le `.env`.
+
+</details>
+
+### 5️⃣ · Mettre en pilote automatique
+
+```bash
+crontab -e
+```
+
+Ajoute cette ligne *(vérifie à 8h, 12h, 17h et 21h, tous les jours)* :
+
+```cron
+0 8,12,17,21 * * * cd /root/planning-watch && ./venv/bin/python planning_watch.py >> cron.log 2>&1
+```
+
+### 6️⃣ · Lancer le dashboard web
+
+```bash
+sudo cp planning-dashboard.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now planning-dashboard
+```
+
+<div align="center">
+
+🎉 **C'est en ligne !** Ouvre **`http://<ip-de-ton-serveur>:8080`**
+
+</div>
+
+---
+
+## 🔄 Mettre à jour
+
+Après avoir modifié le code sur ton serveur :
+
+```bash
+git add -A && git commit -m "mon changement" && git push
+```
+
+**Repartir de zéro sur une nouvelle machine ?** Refais simplement l'installation
+ci-dessus — le code revient de GitHub. Tu n'auras qu'à recréer ton `.env`
+et tes fichiers Google (ils ne sont **jamais** sur GitHub, voir ci-dessous).
+
+---
+
+## 🔒 Confidentialité & sécurité
+
+Ce dépôt **ne contient aucune donnée personnelle, aucun identifiant, aucun secret.**
+Tout ce qui est sensible est exclu automatiquement *(voir [`.gitignore`](.gitignore))* :
+
+| 🔑 Secrets | 🧾 Données personnelles |
+|---|---|
+| `.env` | Bulletins de paie |
+| `token.json` | Relevés d'activité |
+| `oauth_client.json` | Historique de salaire |
+
+> ⚠️ **Règle d'or :** ces fichiers ne doivent **jamais** être poussés sur GitHub,
+> même en dépôt privé. Pour les sauvegarder, utilise un stockage chiffré à part
+> (NAS, homelab, disque chiffré…).
+
+---
+
+## 🧩 Sous le capot
+
+<details>
+<summary><b>📂 Structure du projet</b></summary>
+
+<br>
+
+```
+planning-watch/
+├── planning_watch.py          # 🧠 Cerveau : surveillance, alertes, sync agenda
+├── dashboard.py               # 🖥️  Génère la page du dashboard
+├── serve_dashboard.py         # 🌐 Petit serveur web (protégé par mot de passe)
+├── cycle_predict.py           # 🔮 Prédiction du planning (cycle de rotation)
+├── previsionnel_paie.py       # 💰 Estimation du salaire du mois
+├── gen_verif_cycles.py        # 🔍 Contrôle de paie
+├── maj_releves.py             # 📥 Récupère et lit les relevés d'activité
+├── planning-dashboard.service # ⚙️  Service systemd
+├── .env.example               # 📝 Modèle de configuration
+└── docs/                      # 🖼️  Captures d'écran
+```
+
+</details>
+
+<details>
+<summary><b>📐 Comment la paie est calculée</b></summary>
+
+<br>
+
+Les calculs suivent une **convention collective de sécurité privée** type :
+
+| Élément | Barème |
+|---|---|
+| Majoration nuit *(21h–6h)* | **+25 %** |
+| Majoration dimanche | **+50 %** |
+| Panier | par jour travaillé |
+| Base mensualisée | **151,67 h** |
+
+Les variables *(nuit, dimanche, paniers)* sont décomptées sur le **mois calendaire
+travaillé** et payées le mois suivant. Les barèmes sont **ajustables** dans
+`previsionnel_paie.py`.
+
+> ℹ️ Ces valeurs sont des réglages par défaut à adapter à **ta** convention.
+
+</details>
+
+---
+
+<div align="center">
+
+**Fait pour un usage personnel** · Non affilié à un quelconque employeur
+
+<sub>🤖 Développé avec l'aide de Claude</sub>
+
+</div>
