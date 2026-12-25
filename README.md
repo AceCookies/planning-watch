@@ -219,17 +219,39 @@ sudo systemctl enable --now planning-dashboard
 
 ---
 
-## 🔄 Mettre à jour
+## 🔄 Rester à jour
 
-Après avoir modifié le code sur ton serveur :
+Le projet évolue. Pour récupérer la **dernière version** sur ton serveur,
+une seule commande :
 
 ```bash
-git add -A && git commit -m "mon changement" && git push
+cd planning-watch && bash update.sh
 ```
 
-**Repartir de zéro sur une nouvelle machine ?** Refais simplement l'installation
+Ce script :
+- 💾 sauvegarde ton `.env` *(au cas où)*
+- 📥 récupère le dernier code depuis GitHub
+- 📦 met à jour les dépendances
+- 🔁 redémarre le dashboard
+
+> ✅ **Tes données ne sont jamais touchées.** La mise à jour ne récupère que
+> le code — ton `.env`, ton planning, ton historique de paie et tes fichiers
+> Google restent intacts *(ils ne sont pas sur GitHub, voir [Sécurité](#-confidentialité--sécurité))*.
+
+<details>
+<summary><b>🔔 Être prévenu des nouvelles versions</b></summary>
+
+<br>
+
+Sur la page GitHub du projet, clique sur **Watch** (en haut à droite) →
+**Custom** → coche **Releases**. GitHub t'enverra un email à chaque
+nouvelle version. Tu n'auras plus qu'à lancer `bash update.sh`.
+
+</details>
+
+**Repartir de zéro sur une nouvelle machine ?** Refais l'installation
 ci-dessus — le code revient de GitHub. Tu n'auras qu'à recréer ton `.env`
-et tes fichiers Google (ils ne sont **jamais** sur GitHub, voir ci-dessous).
+et tes fichiers Google *(jamais sur GitHub)*.
 
 ---
 
