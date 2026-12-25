@@ -1291,7 +1291,7 @@ def gcal_event_body(date_str: str, value: str) -> dict | None:
             "start": {"date": day.isoformat()},
             "end": {"date": (day + timedelta(days=1)).isoformat()},
             "extendedProperties": props,
-            "reminders": rappels,
+            "reminders": {"useDefault": False},
         }
 
     return None  # OFF, planning non disponible, etc. -> pas d'événement
