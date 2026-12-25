@@ -1,14 +1,16 @@
+# Modèle : installer.sh remplace __DOSSIER__ et __UTILISATEUR__ puis l'installe.
 [Unit]
-Description=Dashboard Planning (serveur web protégé)
-After=network.target
+Description=planning-watch, dashboard web
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/root/planning_watch
-ExecStart=/root/planning_watch/venv/bin/python /root/planning_watch/serve_dashboard.py
+User=__UTILISATEUR__
+WorkingDirectory=__DOSSIER__
+ExecStart=__DOSSIER__/venv/bin/python __DOSSIER__/serve_dashboard.py
 Restart=always
-RestartSec=10
-User=root
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target

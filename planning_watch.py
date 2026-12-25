@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-planning_watch.py — Surveillance du planning sur le site du personnel HUB SAFE.
+planning_watch.py — Surveillance du planning sur le site du personnel.
 
 Fonctionnalités :
   1. Connexion au site avec tes identifiants
@@ -9,18 +9,28 @@ Fonctionnalités :
   3. Extraction du planning (date -> horaire)
   4. Comparaison avec la dernière version et notification Discord + Email
   5. Synchronisation avec Google Agenda
+  6. Lecture des relevés et bulletins, pour le prévisionnel et le contrôle de paie
 
-À lancer via cron (voir README).
+Lancé tout seul par cron (voir README), ou depuis le bouton du dashboard.
+À la main :
+    ./venv/bin/python planning_watch.py                      un passage complet
+    ./venv/bin/python planning_watch.py --autoriser-google   connecter l'agenda
+    ./venv/bin/python planning_watch.py --test site          tester la connexion
+    ./venv/bin/python planning_watch.py --test discord       envoyer un message d'essai
+    ./venv/bin/python planning_watch.py --test email         envoyer un mail d'essai
 """
 
 import json
 import logging
 import os
 import re
+import shutil
 import smtplib
 import sys
+import time
 from datetime import datetime, time as dtime, timedelta
 from email.mime.text import MIMEText
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from urllib.parse import urljoin, urlparse, unquote
 
@@ -28,31 +38,37 @@ import requests
 from bs4 import BeautifulSoup
 from dotenv import load_dotenv
 
+import reglages
+import stockage
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
 
-SCRIPT_DIR = Path(__file__).resolve().parent
+SCRIPT_DIR = stockage.DONNEES
 load_dotenv(SCRIPT_DIR / ".env")
+reglages.appliquer()            # les réglages du dashboard passent avant le .env
 
-BASE_URL = os.getenv("SITE_URL", "https://sitedupersonnel-surete-nantes.hubsafe.eu").rstrip("/")
-# URL de secours : le site migre vers planete-online.fr (note de service 12/11/2026).
-# Si BASE_URL ne répond plus, le script bascule automatiquement sur SITE_URL_FALLBACK.
-SITE_URL_FALLBACK = os.getenv(
-    "SITE_URL_FALLBACK", "https://web-samsic-safesquare-nantes.planete-online.fr"
-).rstrip("/")
+BASE_URL = os.getenv("SITE_URL", "").rstrip("/")
+# Adresse de secours, si le site déménage : le script bascule dessus tout seul
+# quand SITE_URL ne répond plus.
+SITE_URL_FALLBACK = os.getenv("SITE_URL_FALLBACK", "").rstrip("/")
 LOGIN_PAGE = os.getenv("LOGIN_PAGE", "/")
 PLANNING_PAGE = os.getenv("PLANNING_PAGE", "")
 
 SITE_LOGIN = os.getenv("SITE_LOGIN", "")
 SITE_PASSWORD = os.getenv("SITE_PASSWORD", "")
 
+# Interrupteurs généraux (réglables depuis le dashboard)
+NOTIF_DISCORD = os.getenv("NOTIF_DISCORD", "true").lower() == "true"
+NOTIF_EMAIL = os.getenv("NOTIF_EMAIL", "true").lower() == "true"
+
 # Webhook du channel "alertes planning"
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
 # Webhook du channel dédié aux documents (peut être le même)
-DISCORD_DOCS_WEBHOOK_URL = os.getenv("DISCORD_DOCS_WEBHOOK_URL", DISCORD_WEBHOOK_URL)
+DISCORD_DOCS_WEBHOOK_URL = os.getenv("DISCORD_DOCS_WEBHOOK_URL") or DISCORD_WEBHOOK_URL
 # Salon dédié aux nouvelles semaines publiées (si vide = salon principal)
-DISCORD_NEWPLANNING_WEBHOOK_URL = os.getenv("DISCORD_NEWPLANNING_WEBHOOK_URL", DISCORD_WEBHOOK_URL)
+DISCORD_NEWPLANNING_WEBHOOK_URL = os.getenv("DISCORD_NEWPLANNING_WEBHOOK_URL") or DISCORD_WEBHOOK_URL
 # Ping Discord : ton ID utilisateur (mode dev > clic droit sur ton pseudo >
 # Copier l'identifiant), ou "@here" / "@everyone"
 DISCORD_PING = os.getenv("DISCORD_PING", "").strip()
@@ -68,7 +84,7 @@ EMAIL_TO = os.getenv("EMAIL_TO", "")
 
 # --- Google Agenda ---
 GCAL_ENABLED = os.getenv("GCAL_ENABLED", "false").lower() == "true"
-GCAL_CALENDAR_ID = os.getenv("GCAL_CALENDAR_ID", "")
+GCAL_CALENDAR_ID = os.getenv("GCAL_CALENDAR_ID") or "primary"
 # Méthode d'auth : "oauth" (compte Gmail perso, recommandé) ou "service_account"
 GCAL_AUTH_METHOD = os.getenv("GCAL_AUTH_METHOD", "oauth").lower()
 GCAL_SERVICE_ACCOUNT_FILE = os.getenv(
@@ -83,16 +99,17 @@ GCAL_OAUTH_TOKEN_FILE = os.getenv(
 GCAL_TIMEZONE = os.getenv("GCAL_TIMEZONE", "Europe/Paris")
 GCAL_EVENT_PREFIX = os.getenv("GCAL_EVENT_PREFIX", "🛡️ Travail")
 GCAL_SYNC_CP = os.getenv("GCAL_SYNC_CP", "true").lower() == "true"
+# Rappels pendant les congés : désactivés par défaut
+GCAL_RAPPEL_CP = os.getenv("GCAL_RAPPEL_CP", "false").lower() == "true"
 # Titre fixe, lieu et rappels des événements agenda
-GCAL_EVENT_TITLE = os.getenv("GCAL_EVENT_TITLE", "Sûreté Aéroport ( LFRS )")
-GCAL_LOCATION = os.getenv(
-    "GCAL_LOCATION", "Aéroport Nantes Atlantique, 44346 Bouguenais, France"
-)
+GCAL_EVENT_TITLE = os.getenv("GCAL_EVENT_TITLE") or "Travail"
+GCAL_LOCATION = os.getenv("GCAL_LOCATION", "")
 # Rappels avant l'événement, en minutes, séparés par des virgules
 GCAL_REMINDERS = os.getenv("GCAL_REMINDERS", "30,60,120")
 # Couleurs Google Agenda (colorId) : 11=rouge(Tomate) 6=orange(Mandarine)
 # 5=jaune(Banane) 3=violet(Raisin) 10=vert(Basilic) 9=bleu(Myrtille)
-GCAL_COLOR_FRET = os.getenv("GCAL_COLOR_FRET", "11")   # rouge (DHL)
+GCAL_FRET = os.getenv("GCAL_FRET", "true").lower() == "true"
+GCAL_COLOR_FRET = os.getenv("GCAL_COLOR_FRET", "11")   # rouge (fret)
 GCAL_COLOR_FOR = os.getenv("GCAL_COLOR_FOR", "3")      # violet (formation)
 GCAL_COLOR_HSUP = os.getenv("GCAL_COLOR_HSUP", "6")    # orange (heure sup)
 
@@ -101,7 +118,7 @@ def _gcal_reminders() -> dict:
     """Construit le bloc de rappels Google à partir de GCAL_REMINDERS."""
     mins = [int(m.strip()) for m in GCAL_REMINDERS.split(",") if m.strip().isdigit()]
     if not mins:
-        return {"useDefault": True}
+        return {"useDefault": False}
     return {"useDefault": False,
             "overrides": [{"method": "popup", "minutes": m} for m in mins]}
 
@@ -124,10 +141,8 @@ ACK_PATTERNS = re.compile(r"prendre\s+en\s+compte|pris\s+connaissance|j'accepte|
 NOTES_ENABLED = os.getenv("NOTES_ENABLED", "true").lower() == "true"
 NOTES_LIST_URL = BASE_URL + "/personnel/v2/ajax/afficherNotes.php"
 NOTES_MARKLU_URL = BASE_URL + "/personnel/v2/ajax/noteLue.php"
-NOTES_DOC_URL = os.getenv(
-    "NOTES_DOC_URL",
-    "https://surete-nantes.hubsafe.eu/module/site_personnels/espace_entreprise/document/",
-)
+NOTES_DOC_CHEMIN = "/document/notes/?num="
+NOTES_DOC_URL = os.getenv("NOTES_DOC_URL") or BASE_URL + NOTES_DOC_CHEMIN
 NOTES_REFERER = BASE_URL + "/mes-informations-a-voir/mes-notes"
 # Valider automatiquement "Pris en compte" (true) ou seulement notifier (false)
 NOTES_AUTO_MARKLU = os.getenv("NOTES_AUTO_MARKLU", "false").lower() == "true"
@@ -135,6 +150,9 @@ NOTES_AUTO_MARKLU = os.getenv("NOTES_AUTO_MARKLU", "false").lower() == "true"
 NOTES_SEEN_FILE = SCRIPT_DIR / "notes_seen.json"
 # Historique des notes (titre + date) pour le dashboard
 NOTES_HIST_FILE = SCRIPT_DIR / "notes_historique.json"
+# PDF des notes, consultables depuis le dashboard (les plus récents seulement)
+NOTES_PDF_DIR = SCRIPT_DIR / "notes_pdf"
+NOTES_PDF_MAX = 80
 
 # --- Message de statut (auto-mis à jour) ---
 DISCORD_STATUS_WEBHOOK_URL = os.getenv("DISCORD_STATUS_WEBHOOK_URL", "")
@@ -157,6 +175,9 @@ DEFAULT_ANNOTATIONS = {
     "H+": {"emoji": "⏰", "label": "Heure(s) supplémentaire(s)", "short": "Heures supp", "urgent": False},
     "DEC_48h": {"emoji": "🚨", "label": "Changement de planning sous 48h", "short": "Changé <48h", "urgent": True},
     "PARIFS": {"emoji": "🚗", "label": "Affecté(e) au PARIF", "short": "PARIF", "urgent": False},
+    "V+": {"emoji": "➕", "label": "Vacation ajoutée", "short": "Vacation +", "urgent": False},
+    "RET_VOL": {"emoji": "✈️", "label": "Retard de vol", "short": "Retard vol", "urgent": False},
+    "SOL": {"emoji": "🤝", "label": "Journée de solidarité", "short": "Solidarité", "urgent": False},
 }
 
 
@@ -172,11 +193,16 @@ def load_annotations() -> dict:
 ANNOTATIONS = load_annotations()
 
 
+def _motif_code(code: str) -> str:
+    """Le code doit être un mot entier : « FOR » ne doit pas matcher « FORFAIT »."""
+    return r"(?<![\w+])" + re.escape(code) + r"(?![\w+])"
+
+
 def find_annotations(value: str) -> list[tuple[str, dict]]:
     """Retourne les annotations présentes dans un horaire, ex: '14:00-23:00 DEC_48h H+'."""
     found = []
     for code, info in ANNOTATIONS.items():
-        if re.search(re.escape(code), value, re.I):
+        if re.search(_motif_code(code), value, re.I):
             found.append((code, info))
     return found
 
@@ -197,11 +223,23 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
     handlers=[
-        logging.FileHandler(LOG_FILE, encoding="utf-8"),
+        RotatingFileHandler(LOG_FILE, maxBytes=1_000_000, backupCount=2, encoding="utf-8"),
         logging.StreamHandler(sys.stdout),
     ],
 )
 log = logging.getLogger("planning_watch")
+
+
+class SansSecret(logging.Filter):
+    """Les messages d'erreur de Discord contiennent l'adresse du webhook : on la retire du journal."""
+
+    def filter(self, record):
+        record.msg, record.args = stockage.masquer_webhooks(record.getMessage()), ()
+        return True
+
+
+for _sortie in logging.getLogger().handlers:
+    _sortie.addFilter(SansSecret())
 
 HEADERS = {
     "User-Agent": (
@@ -237,8 +275,10 @@ def detecter_url_active(session: requests.Session) -> None:
     Teste l'URL principale, bascule sur le fallback si besoin.
     Met à jour BASE_URL et les URLs dérivées. Prévient sur Discord à la bascule.
     """
-    global BASE_URL, NOTES_LIST_URL, NOTES_MARKLU_URL, NOTES_REFERER
+    global BASE_URL, NOTES_LIST_URL, NOTES_MARKLU_URL, NOTES_REFERER, NOTES_DOC_URL
 
+    if not BASE_URL:
+        raise RuntimeError("SITE_URL manque dans le fichier .env (l'adresse de ton site du personnel).")
     if _url_repond(session, BASE_URL):
         return  # l'URL principale marche, rien à faire
 
@@ -249,13 +289,14 @@ def detecter_url_active(session: requests.Session) -> None:
         NOTES_LIST_URL = BASE_URL + "/personnel/v2/ajax/afficherNotes.php"
         NOTES_MARKLU_URL = BASE_URL + "/personnel/v2/ajax/noteLue.php"
         NOTES_REFERER = BASE_URL + "/mes-informations-a-voir/mes-notes"
+        if NOTES_DOC_URL.startswith(ancienne):
+            NOTES_DOC_URL = BASE_URL + NOTES_DOC_CHEMIN
         log.warning("BASCULE URL : %s ne répond plus → %s", ancienne, nouvelle)
         msg = (
             f"{ping_prefix() + chr(10) if DISCORD_PING else ''}"
             f"🔀 **Changement d'URL détecté !**\n"
             f"L'ancienne adresse ne répond plus, bascule automatique vers :\n{nouvelle}\n\n"
-            f"⚠️ Pense à mettre à jour `SITE_URL` dans le `.env` pour pérenniser "
-            f"(et vérifie `NOTES_DOC_URL` pour les PDF)."
+            f"⚠️ Mets cette adresse dans `SITE_URL`, dans le `.env`, pour ne plus recevoir ce message."
         )
         notify_discord(msg)
         notify_email("🔀 Changement d'URL du site du personnel", msg)
@@ -300,8 +341,8 @@ def login(session: requests.Session) -> None:
 
     if "Déconnexion" not in resp.text and "Deconnexion" not in resp.text:
         raise RuntimeError(
-            "La connexion semble avoir échoué (pas de lien 'Déconnexion' après le POST). "
-            "Vérifie SITE_LOGIN / SITE_PASSWORD dans le fichier .env"
+            "Le site du personnel refuse ton identifiant ou ton mot de passe. "
+            "Si tu l'as changé, relance « bash installer.sh » sur le serveur."
         )
     log.info("Connexion réussie.")
 
@@ -381,7 +422,7 @@ def filename_from_response(url: str, resp: requests.Response) -> str:
 
 def send_documents_to_discord(session: requests.Session, title: str, doc_links: list[str]) -> int:
     """Télécharge les documents et les poste dans le channel Discord dédié."""
-    if not DISCORD_DOCS_WEBHOOK_URL or not doc_links:
+    if not (NOTIF_DISCORD and DISCORD_DOCS_WEBHOOK_URL) or not doc_links:
         return 0
     sent = 0
     for link in doc_links[:10]:
@@ -522,9 +563,24 @@ def mark_note_read(session: requests.Session, id_note: str) -> bool:
         return False
 
 
+def archiver_pdf(note: dict, pdf: bytes | None) -> None:
+    """Garde le PDF pour le dashboard, et fait le ménage dans les plus vieux."""
+    if not pdf:
+        return
+    try:
+        nom = f"{datetime.now():%Y%m%d-%H%M%S}-{abs(hash(note['id'])) % 10**6:06d}.pdf"
+        stockage.ecrire_octets(NOTES_PDF_DIR / nom, pdf)
+        note["pdf"] = nom
+        for vieux in sorted(NOTES_PDF_DIR.glob("*.pdf"))[:-NOTES_PDF_MAX]:
+            vieux.unlink(missing_ok=True)
+    except OSError as e:
+        log.error("PDF de la note non archivé : %s", e)
+
+
 def send_note(session: requests.Session, note: dict) -> None:
     """Envoie une note sur Discord (+ email) avec le PDF en pièce jointe."""
     pdf = download_note_pdf(session, note["id"], note["fichier"])
+    archiver_pdf(note, pdf)
     ping = ping_prefix() if DISCORD_PING else ""
     entete = f"{ping}\n" if ping else ""
 
@@ -539,7 +595,7 @@ def send_note(session: requests.Session, note: dict) -> None:
     msg = f"{entete}📄 **Nouveau document : {note['titre']}**{statut_valid}"
 
     # Discord : PDF en pièce jointe si dispo, sinon message seul
-    if pdf and DISCORD_DOCS_WEBHOOK_URL and len(pdf) <= MAX_DISCORD_FILE_SIZE:
+    if pdf and NOTIF_DISCORD and DISCORD_DOCS_WEBHOOK_URL and len(pdf) <= MAX_DISCORD_FILE_SIZE:
         try:
             payload = {"content": msg}
             if ping:
@@ -566,7 +622,7 @@ def send_note(session: requests.Session, note: dict) -> None:
 
 
 def send_note_email(note: dict, pdf: bytes | None, statut: str) -> None:
-    if not (SMTP_USER and SMTP_PASSWORD and EMAIL_TO):
+    if not (NOTIF_EMAIL and SMTP_USER and SMTP_PASSWORD and EMAIL_TO):
         return
     from email.mime.multipart import MIMEMultipart
     from email.mime.application import MIMEApplication
@@ -593,17 +649,14 @@ def send_note_email(note: dict, pdf: bytes | None, statut: str) -> None:
 def _enregistrer_note_historique(note: dict) -> None:
     """Ajoute une note (titre + date) à notes_historique.json pour le dashboard."""
     try:
-        hist = []
-        if NOTES_HIST_FILE.exists():
-            hist = json.loads(NOTES_HIST_FILE.read_text(encoding="utf-8"))
+        hist = stockage.lire_json(NOTES_HIST_FILE.name, []) or []
         hist.append({
             "titre": note.get("titre", "Document"),
             "date": datetime.now().strftime("%d/%m/%Y %H:%M"),
             "fichier": note.get("fichier", ""),
+            "pdf": note.get("pdf", ""),
         })
-        NOTES_HIST_FILE.write_text(
-            json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        stockage.ecrire_json(NOTES_HIST_FILE.name, hist)
     except Exception as e:
         log.error("Enregistrement note historique échoué : %s", e)
 
@@ -638,9 +691,8 @@ def check_documents(session: requests.Session) -> int:
         seen.add(note["id"])
         _enregistrer_note_historique(note)
 
-    NOTES_SEEN_FILE.write_text(
-        json.dumps(sorted(seen), ensure_ascii=False), encoding="utf-8"
-    )
+        # Enregistré à chaque note : une coupure ne renvoie pas celles déjà traitées
+        stockage.ecrire_json(NOTES_SEEN_FILE.name, sorted(seen))
     return len(nouvelles)
 
 
@@ -652,9 +704,7 @@ def check_documents(session: requests.Session) -> int:
 def fetch_planning_html(session: requests.Session) -> str:
     if not PLANNING_PAGE:
         raise RuntimeError(
-            "PLANNING_PAGE n'est pas défini dans .env. "
-            "Connecte-toi au site dans ton navigateur, va sur ton planning, "
-            "et copie le chemin de l'URL (tout ce qui suit le nom de domaine)."
+            "L'adresse de ton planning manque. Relance « bash installer.sh » sur le serveur."
         )
     url = urljoin(BASE_URL + "/", PLANNING_PAGE.lstrip("/"))
 
@@ -697,8 +747,8 @@ def parse_planning(html: str) -> dict:
 
     if not planning:
         raise RuntimeError(
-            "Aucune date trouvée dans la page planning. "
-            "Vérifie que PLANNING_PAGE pointe bien vers la page du planning."
+            "Pas de planning à l'adresse enregistrée. "
+            "Relance « bash installer.sh » sur le serveur et recopie l'adresse de la page."
         )
     return planning
 
@@ -762,7 +812,7 @@ def compare(old: dict, new: dict) -> list[tuple[str, str | None, str | None]]:
             continue
         if after is None:
             continue  # date sortie de l'affichage (passé), on ignore
-        if before is None and (is_unavailable(after) or not NOTIFY_NEW_WEEKS):
+        if before is None and is_unavailable(after):
             continue
         if before is not None and is_unavailable(before) and is_unavailable(after):
             continue
@@ -837,6 +887,11 @@ COLOR_NEW = 0x2ECC71      # vert    : nouveau planning publié
 COLOR_REMOVED = 0x95A5A6  # gris    : planning retiré
 
 
+def est_publication(before: str | None) -> bool:
+    """Jour qui n'avait pas encore de planning : il vient d'être publié, il n'a pas changé."""
+    return before is None or is_unavailable(before)
+
+
 def describe_change(date: str, before: str | None, after: str) -> dict:
     """Analyse un changement et retourne tous les éléments d'affichage."""
     retro = jours_restants(date) < 0
@@ -846,13 +901,17 @@ def describe_change(date: str, before: str | None, after: str) -> dict:
             {c for c, _ in find_annotations(before)} - {c for c, _ in find_annotations(after)}
         )
 
-    was_off = before is not None and (before.strip().upper() == "OFF" or is_unavailable(before))
+    was_off = before is not None and before.strip().upper() == "OFF"
     now_off = after.strip().upper() == "OFF" or is_unavailable(after)
 
-    if before is None or was_off:
+    if est_publication(before):
+        # Le nouveau planning qui tombe : ce n'est pas une modification
         kind, titre, color = "nouveau", "Nouveau créneau", COLOR_NEW
-        if was_off and before.strip().upper() == "OFF":
-            titre = "Journée travaillée ajoutée"
+    elif was_off:
+        # Un repos qui devient travaillé, si : c'est même le changement qui compte le plus
+        kind, titre, color = "ajoute", "Repos devenu travaillé", COLOR_CHANGE
+        if shift_duration_minutes(after) is None:
+            titre = "Repos modifié"
     elif now_off:
         kind, titre, color = "retire", "Créneau retiré", COLOR_REMOVED
         if after.strip().upper() == "OFF":
@@ -874,6 +933,19 @@ def describe_change(date: str, before: str | None, after: str) -> dict:
     }
 
 
+def heures_avant_poste(date_str: str, before: str | None, after: str | None, vu: datetime = None) -> float | None:
+    """Heures entre la détection du changement et la prise de poste (la plus proche des deux)."""
+    jour = datetime.strptime(date_str, "%d/%m/%Y")
+    debuts = []
+    for v in (before, after):
+        m = TIME_RANGE_RE.search(v or "")
+        if m:
+            debuts.append(jour + timedelta(hours=int(m.group(1)), minutes=int(m.group(2))))
+    if not debuts:
+        return None
+    return (min(debuts) - (vu or datetime.now())).total_seconds() / 3600
+
+
 def change_lines(info: dict) -> list[str]:
     """Corps du message pour un changement, en lignes lisibles."""
     before, after, kind = info["before"], info["after"], info["after"]
@@ -881,6 +953,8 @@ def change_lines(info: dict) -> list[str]:
 
     if info["kind"] == "nouveau":
         lines.append(f"**{strip_annotations(info['after'])}**")
+    elif info["kind"] == "ajoute":
+        lines.append(f"~~Repos~~ → **{strip_annotations(info['after'])}**")
     elif info["kind"] == "retire":
         lines.append(f"~~{strip_annotations(before)}~~ → *plus de créneau prévu*")
     else:
@@ -895,6 +969,14 @@ def change_lines(info: dict) -> list[str]:
             delta = d2 - d1
             mot = "de plus" if delta > 0 else "de moins"
             lines.append(f"⏱️ {format_minutes_delta(delta).lstrip('+-')} {mot} qu'annoncé")
+
+    # Moins de 48 h de prévenance : ça compte pour la prime de décalage
+    if before and not is_unavailable(before):
+        h = heures_avant_poste(info["date"], before, info["after"])
+        if h is not None and 0 <= h < 48:
+            lines.append(f"⏱️ Prévenu {int(h)} h avant la prise de poste")
+            if not re.search(r"DEC_48h", info["after"], re.I):
+                lines.append("Pas de code DEC_48h affiché : c'est lui qui déclenche la prime de décalage")
 
     for code, ann in find_annotations(info["after"]):
         lines.append(f"{ann.get('emoji', '•')} {ann['label']}")
@@ -912,11 +994,12 @@ def strip_annotations(value: str | None) -> str:
         return ""
     out = value
     for code in ANNOTATIONS:
-        out = re.sub(re.escape(code), "", out, flags=re.I)
+        out = re.sub(_motif_code(code), "", out, flags=re.I)
     return normalize(out).strip("=> ·-").strip() or value
 
 
-def build_embeds(changes: list[tuple], titre: str = "📋 Ton planning a changé") -> list[dict]:
+def build_embeds(changes: list[tuple], titre: str = "📋 Ton planning a changé",
+                 quoi: str = "changement(s) sur ton planning") -> list[dict]:
     """Construit les embeds Discord : carte par jour, liste compacte au-delà de 9."""
     infos = [describe_change(*c) for c in changes]
     urgents = sum(1 for i in infos if i["color"] == COLOR_URGENT)
@@ -924,7 +1007,7 @@ def build_embeds(changes: list[tuple], titre: str = "📋 Ton planning a changé
 
     embeds = []
     # Carte de synthèse
-    resume = f"**{len(infos)}** changement(s) sur ton planning"
+    resume = f"**{len(infos)}** {quoi}"
     extras = []
     if urgents:
         extras.append(f"🚨 {urgents} à vérifier")
@@ -967,10 +1050,10 @@ def build_embeds(changes: list[tuple], titre: str = "📋 Ton planning a changé
     return embeds
 
 
-def build_email_body(changes: list[tuple]) -> str:
+def build_email_body(changes: list[tuple], quoi: str = "changement(s) detecte(s) sur ton planning.") -> str:
     """Version texte lisible pour l'email (fallback des clients sans HTML)."""
     infos = [describe_change(*c) for c in changes]
-    parts = [f"{len(infos)} changement(s) detecte(s) sur ton planning.", ""]
+    parts = [f"{len(infos)} {quoi}", ""]
     for info in infos:
         parts.append(f"--- {date_lisible(info['date'])} {info['date']} ({echeance(info['date'])})")
         parts.append(f"    {info['titre']}")
@@ -987,7 +1070,8 @@ def _hx(color_int: int) -> str:
     return f"#{color_int:06x}"
 
 
-def build_email_html(changes: list[tuple], titre: str = "Ton planning a changé") -> str:
+def build_email_html(changes: list[tuple], titre: str = "Ton planning a changé",
+                     quoi: str = "changement(s) sur ton planning") -> str:
     """Version HTML embellie de l'email : bandeau + cartes colorées par jour."""
     import html as _html
 
@@ -1001,7 +1085,7 @@ def build_email_html(changes: list[tuple], titre: str = "Ton planning a changé"
         extras.append(f"🚨 {urgents} à vérifier")
     if retros:
         extras.append(f"🕓 {retros} sur des jours passés")
-    sous_titre = f"{len(infos)} changement(s) sur ton planning"
+    sous_titre = f"{len(infos)} {quoi}"
     if extras:
         sous_titre += " · " + " · ".join(extras)
 
@@ -1088,7 +1172,7 @@ def build_email_html(changes: list[tuple], titre: str = "Ton planning a changé"
 
 def notify_discord(message: str, webhook: str | None = None) -> None:
     url = webhook or DISCORD_WEBHOOK_URL
-    if not url:
+    if not (url and NOTIF_DISCORD):
         return
     try:
         for chunk_start in range(0, len(message), 1900):
@@ -1118,7 +1202,7 @@ def notify_discord_embed(embeds: list[dict], webhook: str | None = None,
                          ping: bool = False) -> None:
     """Envoie des embeds Discord (max 10 par message), avec ping optionnel."""
     url = webhook or DISCORD_WEBHOOK_URL
-    if not url:
+    if not (url and NOTIF_DISCORD):
         return
     try:
         for i in range(0, len(embeds), 10):
@@ -1142,7 +1226,7 @@ def notify_discord_embed(embeds: list[dict], webhook: str | None = None,
 
 
 def notify_email(subject: str, body: str, html: str | None = None) -> None:
-    if not (SMTP_USER and SMTP_PASSWORD and EMAIL_TO):
+    if not (NOTIF_EMAIL and SMTP_USER and SMTP_PASSWORD and EMAIL_TO):
         return
     try:
         if html:
@@ -1172,7 +1256,7 @@ def notify_email(subject: str, body: str, html: str | None = None) -> None:
 GCAL_SCOPES = ["https://www.googleapis.com/auth/calendar"]
 
 
-def gcal_service():
+def gcal_service(interactif: bool = False):
     from googleapiclient.discovery import build
 
     if GCAL_AUTH_METHOD == "service_account":
@@ -1190,22 +1274,30 @@ def gcal_service():
     if Path(GCAL_OAUTH_TOKEN_FILE).exists():
         creds = Credentials.from_authorized_user_file(GCAL_OAUTH_TOKEN_FILE, GCAL_SCOPES)
     if not creds or not creds.valid:
+        renouvele = False
         if creds and creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
+            try:
+                creds.refresh(Request())
+                renouvele = True
+            except Exception as e:
+                log.warning("Renouvellement Google refusé : %s", e)
+        if not renouvele:
+            if not interactif:
+                # Sans ça, le passage automatique attendrait un navigateur pour toujours.
+                raise RuntimeError("l'autorisation Google a expiré")
             creds = _gcal_oauth_flow()
-        Path(GCAL_OAUTH_TOKEN_FILE).write_text(creds.to_json(), encoding="utf-8")
+        stockage.ecrire_texte(Path(GCAL_OAUTH_TOKEN_FILE), creds.to_json())
     return build("calendar", "v3", credentials=creds, cache_discovery=False)
 
 
 def _gcal_oauth_flow():
-    """Autorisation OAuth pour un Pi en SSH (via tunnel de port)."""
+    """Autorisation OAuth depuis un serveur sans écran (via un tunnel SSH)."""
     from google_auth_oauthlib.flow import InstalledAppFlow
 
     if not Path(GCAL_OAUTH_CLIENT_FILE).exists():
         raise RuntimeError(
             f"Fichier OAuth manquant : {GCAL_OAUTH_CLIENT_FILE}. "
-            "Télécharge-le depuis Google Cloud (voir GOOGLE_AGENDA.md)."
+            "Télécharge-le depuis Google Cloud (voir le README)."
         )
     flow = InstalledAppFlow.from_client_secrets_file(GCAL_OAUTH_CLIENT_FILE, GCAL_SCOPES)
     port = int(os.getenv("GCAL_OAUTH_PORT", "8765"))
@@ -1243,7 +1335,7 @@ def gcal_event_body(date_str: str, value: str) -> dict | None:
         has_for = bool(re.search(r"\bFOR\b", value, re.I))        # formation
         has_hsup = bool(re.search(r"H\+", value))                 # heure sup
         # FRET : un créneau lun-ven (weekday 0-4) qui finit à 22h30
-        is_fret = (day.weekday() <= 4 and h2 == 22 and m2 == 30)
+        is_fret = GCAL_FRET and day.weekday() <= 4 and h2 == 22 and m2 == 30
 
         # Titre
         titre = f"{GCAL_EVENT_TITLE} - FRET" if is_fret else GCAL_EVENT_TITLE
@@ -1291,32 +1383,39 @@ def gcal_event_body(date_str: str, value: str) -> dict | None:
             "start": {"date": day.isoformat()},
             "end": {"date": (day + timedelta(days=1)).isoformat()},
             "extendedProperties": props,
-            "reminders": {"useDefault": False},
+            "reminders": rappels if GCAL_RAPPEL_CP else {"useDefault": False},
         }
 
     return None  # OFF, planning non disponible, etc. -> pas d'événement
 
 
-def gcal_sync(dates: list[str], planning: dict) -> None:
-    """Crée/met à jour/supprime les événements pour les dates concernées."""
+def gcal_sync(dates: list[str], planning: dict) -> list[str]:
+    """
+    Crée, met à jour ou supprime les événements des dates données.
+    Renvoie les dates qui n'ont pas pu être synchronisées (retentées au passage suivant).
+    """
     if not GCAL_ENABLED:
-        return
+        return []
+    probleme = None
     if not GCAL_CALENDAR_ID:
-        log.error("Google Agenda activé mais GCAL_CALENDAR_ID est manquant.")
-        return
-    if GCAL_AUTH_METHOD == "service_account" and not Path(GCAL_SERVICE_ACCOUNT_FILE).exists():
-        log.error("service_account.json manquant.")
-        return
-    if GCAL_AUTH_METHOD == "oauth" and not Path(GCAL_OAUTH_TOKEN_FILE).exists():
-        log.error("token.json manquant. Lance d'abord "
-                  "`./venv/bin/python planning_watch.py --autoriser-google`.")
-        return
-    try:
-        service = gcal_service()
-    except Exception as e:
-        log.error("Connexion Google Agenda impossible : %s", e)
-        return
+        probleme = "GCAL_CALENDAR_ID manque dans le .env"
+    elif GCAL_AUTH_METHOD == "service_account" and not Path(GCAL_SERVICE_ACCOUNT_FILE).exists():
+        probleme = "le fichier service_account.json manque"
+    elif GCAL_AUTH_METHOD == "oauth" and not Path(GCAL_OAUTH_TOKEN_FILE).exists():
+        probleme = "l'agenda n'est pas encore autorisé"
+    else:
+        try:
+            service = gcal_service()
+        except Exception as e:
+            probleme = str(e)
+    if probleme:
+        log.error("Google Agenda : %s.", probleme)
+        alerte_du_jour("agenda", f"📅 La synchro Google Agenda ne marche plus : {probleme}.\n"
+                                 "Les alertes de planning continuent. Pour réparer, sur le serveur :\n"
+                                 "`./venv/bin/python planning_watch.py --autoriser-google`")
+        return dates
 
+    rates = []
     for date_str in dates:
         value = planning.get(date_str)
         if value is None:
@@ -1357,6 +1456,8 @@ def gcal_sync(dates: list[str], planning: dict) -> None:
                 log.info("GCal : événement créé pour le %s", date_str)
         except Exception as e:
             log.error("GCal : erreur pour le %s : %s", date_str, e)
+            rates.append(date_str)
+    return rates
 
 
 # ---------------------------------------------------------------------------
@@ -1366,7 +1467,7 @@ def gcal_sync(dates: list[str], planning: dict) -> None:
 
 def update_status(stats: dict) -> None:
     """Crée ou met à jour le message de statut Discord (édition en place)."""
-    if not DISCORD_STATUS_WEBHOOK_URL:
+    if not (DISCORD_STATUS_WEBHOOK_URL and NOTIF_DISCORD):
         return
 
     ok = stats.get("ok", True)
@@ -1396,6 +1497,8 @@ def update_status(stats: dict) -> None:
         "value": derniere or "aucune depuis le démarrage",
         "inline": True,
     })
+    if stats.get("derniere_publication"):
+        fields.append({"name": "🆕 Dernier planning publié", "value": stats["derniere_publication"], "inline": True})
     fields.append({
         "name": "📄 Documents traités",
         "value": f"{stats.get('notes_total', 0)} au total",
@@ -1520,14 +1623,106 @@ def log_all_changes(changes: list[tuple[str, str | None, str | None]]) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def refresh_dashboard() -> None:
-    """Régénère le dashboard HTML (si le module dashboard.py est présent)."""
+# ---------------------------------------------------------------------------
+# Entretien : alertes système, paie, verrou
+# ---------------------------------------------------------------------------
+
+ALERTES_FILE = "alertes_systeme.json"
+AGENDA_ATTENTE_FILE = "agenda_en_attente.json"
+RELEVES_MAJ_FILE = "releves_maj.json"
+
+
+def alerte_du_jour(sujet: str, message: str) -> None:
+    """Prévient d'un souci technique, une fois par jour et par sujet au maximum."""
+    vues = stockage.lire_json(ALERTES_FILE, {}) or {}
+    auj = datetime.now().strftime("%Y-%m-%d")
+    if vues.get(sujet) == auj:
+        return
+    notify_discord(message)
+    notify_email("⚠️ planning-watch a besoin de toi", message.replace("`", ""))
+    vues[sujet] = auj
     try:
-        import dashboard
-        dashboard.generate()
-        log.info("Dashboard régénéré.")
+        stockage.ecrire_json(ALERTES_FILE, vues)
+    except OSError:
+        pass
+
+
+def entretien_paie(session: requests.Session) -> None:
+    """Relit les bulletins déposés, et va chercher les relevés d'activité une fois par semaine."""
+    try:
+        import bulletins
+        ajoutes, soucis = bulletins.importer_dossier()
+        for m in ajoutes:
+            log.info("Bulletin %s lu.", m)
+        for nom, pb in soucis:
+            log.warning("Bulletin %s ignoré : %s", nom, pb)
     except Exception as e:
-        log.error("Régénération dashboard échouée : %s", e)
+        log.error("Lecture des bulletins échouée : %s", e)
+
+    try:
+        import maj_releves
+        dernier = (stockage.lire_json(RELEVES_MAJ_FILE, {}) or {}).get("le", "")
+        mois_dernier = (datetime.now().replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+        manque = mois_dernier not in (maj_releves.charger().get("mois") or {})
+        age = (datetime.now() - datetime.fromisoformat(dernier)).days if dernier else 999
+        if age >= 7 or (manque and age >= 1):
+            trouves, lus = maj_releves.mettre_a_jour(session, BASE_URL)
+            stockage.ecrire_json(RELEVES_MAJ_FILE, {"le": datetime.now().isoformat(timespec="minutes"),
+                                                    "trouves": trouves})
+            log.info("Relevés d'activité : %d sur le site, %d nouveau(x) ou modifié(s).", trouves, lus)
+    except Exception as e:
+        log.error("Récupération des relevés échouée : %s", e)
+
+
+def surveiller_disque() -> None:
+    try:
+        u = shutil.disk_usage(SCRIPT_DIR)
+        plein = 100 * u.used / u.total
+        if plein >= 92:
+            alerte_du_jour("disque", f"💾 Le disque du serveur est plein à {plein:.0f} % "
+                                     f"({u.free / 1e9:.1f} Go libres). À 100 %, la surveillance s'arrête.")
+    except OSError:
+        pass
+    # cron.log grossit sans fin : on ne garde que la fin
+    journal = SCRIPT_DIR / "cron.log"
+    try:
+        if journal.stat().st_size > 3_000_000:
+            fin = journal.read_bytes()[-300_000:]
+            with journal.open("r+b") as f:
+                f.write(fin)
+                f.truncate()
+    except OSError:
+        pass
+
+
+def prendre_verrou():
+    """Empêche deux passages en même temps (cron + bouton du dashboard)."""
+    try:
+        import fcntl
+    except ImportError:             # Windows : pas de cron, pas de risque
+        return True
+    f = open(SCRIPT_DIR / ".verrou", "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return None
+    return f
+
+
+def charger_etat() -> dict | None:
+    """Dernier planning connu. None si c'est le premier passage."""
+    etat = stockage.lire_json(STATE_FILE.name)
+    if isinstance(etat, dict) and etat:
+        return etat
+    if STATE_FILE.exists():
+        # Fichier vide ou abîmé (disque plein, coupure) : on repart de l'archive
+        import contexte
+        secours = stockage.lire_json(contexte.ARCHIVE)
+        if secours:
+            log.warning("planning_state.json illisible : reprise depuis l'archive.")
+            return secours
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1535,24 +1730,43 @@ def refresh_dashboard() -> None:
 # ---------------------------------------------------------------------------
 
 
+def expliquer(e: Exception) -> str:
+    """Une erreur technique, dite simplement (le détail complet est dans le journal)."""
+    if isinstance(e, requests.Timeout):
+        return "Le site du personnel met trop de temps à répondre. Je réessaie au prochain passage."
+    if isinstance(e, requests.HTTPError) and e.response is not None:
+        code = e.response.status_code
+        if code >= 500:
+            return f"Le site du personnel est en panne (erreur {code}). Je réessaie au prochain passage."
+        return f"Le site du personnel a refusé la demande (erreur {code}). L'adresse a peut-être changé."
+    if isinstance(e, requests.ConnectionError):
+        return "Le site du personnel ne répond pas : panne, maintenance, ou adresse changée."
+    if isinstance(e, requests.exceptions.MissingSchema):
+        return "SITE_URL est mal écrit dans le .env : il doit commencer par https://"
+    if isinstance(e, RuntimeError):
+        return str(e)
+    return f"Erreur inattendue ({type(e).__name__}). Le détail est dans le journal."
+
+
 def load_status_stats() -> dict:
-    if STATUS_STATS_FILE.exists():
-        try:
-            return json.loads(STATUS_STATS_FILE.read_text(encoding="utf-8"))
-        except Exception:
-            pass
-    return {}
+    return stockage.lire_json(STATUS_STATS_FILE.name, {}) or {}
 
 
 def main() -> int:
     if not SITE_LOGIN or not SITE_PASSWORD:
         log.error("SITE_LOGIN / SITE_PASSWORD manquants dans .env")
         return 1
+    verrou = prendre_verrou()
+    if verrou is None:
+        log.info("Un passage est déjà en cours, celui-ci s'arrête là.")
+        return 3
 
+    debut = time.monotonic()
     session = requests.Session()
     session.headers.update(HEADERS)
 
     stats = load_status_stats()  # conserve l'historique entre les passages
+    stats["dernier_passage"] = datetime.now().isoformat(timespec="seconds")
 
     try:
         detecter_url_active(session)  # bascule auto si l'URL a changé
@@ -1561,93 +1775,176 @@ def main() -> int:
         stats["notes_total"] = stats.get("notes_total", 0) + (notes_traitees or 0)
         html = fetch_planning_html(session)
         new_planning = parse_planning(html)
-    except InterstitialBlocked:
-        # Bloqué par un document : on considère le passage réussi
-        stats["ok"] = True
-        stats["erreur"] = None
+    except InterstitialBlocked as e:
+        # Bloqué par un document : le passage a réussi, mais il faut valider
+        stats.update(ok=True, erreur=None, bloque=str(e), duree=round(time.monotonic() - debut))
         save_and_push_status(stats)
         return 0
     except Exception as e:
-        log.error("Erreur : %s", e)
-        stats["ok"] = False
-        stats["erreur"] = str(e)
+        log.error("%s", expliquer(e))
+        log.info("Détail technique : %s: %s", type(e).__name__, e)
+        stats.update(ok=False, erreur=expliquer(e), duree=round(time.monotonic() - debut))
         save_and_push_status(stats)
         return 1
 
     log.info("%d jours extraits du planning.", len(new_planning))
 
+    stats["bloque"] = None
     stats["jours"] = len(new_planning)
     stats["publies"] = sum(
         1 for v in new_planning.values()
         if not is_unavailable(v) and v.strip().upper() != "OFF"
     )
 
-    first_run = not STATE_FILE.exists()
-    if first_run:
+    old_planning = charger_etat()
+    if old_planning is None:
         log.info("Première exécution : planning sauvegardé comme référence.")
         changed_dates = list(new_planning.keys())  # sync GCal complète
     else:
-        old_planning = json.loads(STATE_FILE.read_text(encoding="utf-8"))
         changes = compare(old_planning, new_planning)
         changed_dates = [c[0] for c in changes]
         if changes:
             log.info("%d changement(s) : %s", len(changes), [c[0] for c in changes])
 
-            # Séparer : nouveaux créneaux (semaine publiée) vs vraies modifs
-            nouveaux = [c for c in changes if describe_change(*c)["kind"] == "nouveau"]
-            modifs = [c for c in changes if describe_change(*c)["kind"] != "nouveau"]
+            # Un nouveau planning qui tombe (souvent le vendredi) n'est pas une modification :
+            # chacun son message, son email, et seules les vraies modifs comptent dans le statut.
+            nouveaux = [c for c in changes if est_publication(c[1])]
+            modifs = [c for c in changes if not est_publication(c[1])]
 
-            if nouveaux:
+            if nouveaux and NOTIFY_NEW_WEEKS:
                 notify_discord_embed(
-                    build_embeds(nouveaux, titre="🆕 Nouveau planning publié"),
+                    build_embeds(nouveaux, titre="🆕 Nouveau planning publié", quoi="jour(s) publié(s)"),
                     webhook=DISCORD_NEWPLANNING_WEBHOOK_URL,
+                )
+                notify_email(
+                    "🆕 Nouveau planning publié",
+                    build_email_body(nouveaux, "jour(s) publie(s)."),
+                    html=build_email_html(nouveaux, titre="Nouveau planning publié", quoi="jour(s) publié(s)"),
                 )
             if modifs:
                 urgents = any(describe_change(*c)["color"] == COLOR_URGENT for c in modifs)
                 do_ping = bool(DISCORD_PING) and (urgents or not DISCORD_PING_URGENT_ONLY)
                 notify_discord_embed(build_embeds(modifs), ping=do_ping)
-
-            urgents_all = any(describe_change(*c)["color"] == COLOR_URGENT for c in changes)
-            sujet = "🚨 Planning modifié — à vérifier" if urgents_all else "📋 Ton planning a changé"
-            titre_mail = "Planning modifié" if urgents_all else "Ton planning a changé"
-            notify_email(
-                sujet,
-                build_email_body(changes),
-                html=build_email_html(changes, titre=titre_mail),
-            )
+                notify_email(
+                    "🚨 Planning modifié — à vérifier" if urgents else "📋 Ton planning a changé",
+                    build_email_body(modifs),
+                    html=build_email_html(modifs, titre="Planning modifié" if urgents else "Ton planning a changé"),
+                )
+                stats["derniere_modif"] = f"{len(modifs)} le {datetime.now().strftime('%d/%m à %Hh%M')}"
+            if nouveaux:
+                stats["derniere_publication"] = (
+                    f"{nouveaux[0][0][:5]} au {nouveaux[-1][0][:5]}, le {datetime.now().strftime('%d/%m à %Hh%M')}"
+                )
             log_retro_changes(changes)
             log_all_changes(changes)  # historique complet (dashboard)
-            stats["derniere_modif"] = (
-                f"{len(changes)} le {datetime.now().strftime('%d/%m à %Hh%M')}"
-            )
         else:
             log.info("Aucun changement.")
 
-    if changed_dates:
-        gcal_sync(changed_dates, new_planning)
+    # L'état est enregistré avant l'agenda : si Google traîne, on ne renotifie pas tout.
+    stockage.ecrire_json(STATE_FILE.name, new_planning)
+    try:
+        import contexte
+        contexte.archiver(new_planning)
+    except Exception as e:
+        log.error("Archive du planning non mise à jour : %s", e)
 
-    STATE_FILE.write_text(
-        json.dumps(new_planning, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    attente = stockage.lire_json(AGENDA_ATTENTE_FILE, []) or []
+    a_synchroniser = list(dict.fromkeys(attente + changed_dates))
+    if a_synchroniser:
+        rates = gcal_sync(a_synchroniser, new_planning)
+        if rates != attente:
+            stockage.ecrire_json(AGENDA_ATTENTE_FILE, rates)
 
-    # Régénère le dashboard à chaque passage (reflète toujours l'état actuel)
-    refresh_dashboard()
+    entretien_paie(session)
+    surveiller_disque()
 
-    stats["ok"] = True
-    stats["erreur"] = None
+    stats.update(ok=True, erreur=None, duree=round(time.monotonic() - debut))
     save_and_push_status(stats)
+    log.info("Passage terminé en %d s.", stats["duree"])
+    mise_a_jour_auto()
     return 0
+
+
+def mise_a_jour_auto() -> None:
+    """Cherche une nouvelle version, et l'installe si le réglage est activé."""
+    try:
+        import versions
+        info = versions.verifier()
+        if info.get("disponible") and reglages.valeurs()["MAJ_AUTO"]:
+            log.info("Nouvelle version : installation automatique.")
+            versions.installer()
+    except Exception as e:
+        log.warning("Vérification des mises à jour impossible : %s", e)
 
 
 def save_and_push_status(stats: dict) -> None:
     """Sauvegarde les stats et met à jour le message Discord."""
     try:
-        STATUS_STATS_FILE.write_text(
-            json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
+        stockage.ecrire_json(STATUS_STATS_FILE.name, stats)
     except Exception as e:
         log.error("Sauvegarde stats échouée : %s", e)
     update_status(stats)
+
+
+def tester(quoi: str) -> int:
+    """Vérifie une connexion et l'explique en clair (installateur et dashboard)."""
+    try:
+        if quoi == "site":
+            s = requests.Session()
+            s.headers.update(HEADERS)
+            detecter_url_active(s)
+            login(s)
+            print("OK Connexion au site réussie.")
+            if PLANNING_PAGE:
+                html = s.get(urljoin(BASE_URL + "/", PLANNING_PAGE.lstrip("/")), timeout=30).text
+                if find_interstitial(html):
+                    print("OK Connecté. Un document attend ta validation sur le site : lis-le pour débloquer ton planning.")
+                    return 0
+                n = len(DATE_RE.findall(html))
+                print(f"OK Page du planning trouvée ({n} dates)." if n >= 5 else
+                      "ERREUR Connecté, mais il n'y a pas de planning à cette adresse.")
+                return 0 if n >= 5 else 1
+            return 0
+        if quoi == "discord":
+            if not DISCORD_WEBHOOK_URL:
+                print("ERREUR Aucun webhook Discord dans le .env.")
+                return 1
+            requests.post(DISCORD_WEBHOOK_URL, timeout=20, json={
+                "content": "✅ planning-watch est bien relié à ce salon."}).raise_for_status()
+            print("OK Message envoyé sur Discord.")
+            return 0
+        if quoi == "email":
+            if not (SMTP_USER and SMTP_PASSWORD and EMAIL_TO):
+                print("ERREUR L'email n'est pas configuré dans le .env.")
+                return 1
+            msg = MIMEText("planning-watch sait t'écrire : tu recevras ici les changements de planning.", "plain", "utf-8")
+            msg["Subject"], msg["From"], msg["To"] = "✅ Essai planning-watch", SMTP_USER, EMAIL_TO
+            with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=30) as serveur:
+                serveur.starttls()
+                serveur.login(SMTP_USER, SMTP_PASSWORD)
+                serveur.send_message(msg)
+            print("OK Email envoyé.")
+            return 0
+        if quoi == "agenda":
+            if not GCAL_ENABLED:
+                print("ERREUR La synchro agenda est désactivée.")
+                return 1
+            service = gcal_service()
+            nom = service.calendars().get(calendarId=GCAL_CALENDAR_ID).execute().get("summary", "")
+            print(f"OK Agenda « {nom} » accessible.")
+            return 0
+    except Exception as e:
+        if quoi == "site":
+            print("ERREUR " + expliquer(e))
+        elif isinstance(e, smtplib.SMTPAuthenticationError):
+            print("ERREUR Mot de passe refusé. Avec Gmail, il faut un mot de passe d'application, pas le tien.")
+        elif isinstance(e, requests.HTTPError):
+            print("ERREUR Discord refuse ce webhook : il a sûrement été supprimé, recrée-le.")
+        else:
+            print("ERREUR " + re.sub(r"https?://\S+", "[adresse]", stockage.masquer_webhooks(str(e)))[:200])
+        return 1
+    print("ERREUR Test inconnu : site, discord, email ou agenda.")
+    return 1
 
 
 def autoriser_google() -> int:
@@ -1656,7 +1953,7 @@ def autoriser_google() -> int:
     print("Une URL va s'afficher. Ouvre-la sur ton PC (avec le tunnel SSH),")
     print("connecte-toi à ton Gmail et autorise l'accès.\n")
     try:
-        service = gcal_service()
+        service = gcal_service(interactif=True)
         cals = service.calendarList().list().execute().get("items", [])
         print("\n✅ Autorisation réussie ! Jeton enregistré :", GCAL_OAUTH_TOKEN_FILE)
         print(f"\n{len(cals)} agenda(s) accessible(s) :")
@@ -1672,4 +1969,6 @@ def autoriser_google() -> int:
 if __name__ == "__main__":
     if "--autoriser-google" in sys.argv:
         sys.exit(autoriser_google())
+    if "--test" in sys.argv:
+        sys.exit(tester(sys.argv[-1]))
     sys.exit(main())

@@ -1,0 +1,7 @@
+Police Rubik (rubik.woff2)
+  Copyright 2015 The Rubik Project Authors (https://github.com/googlefonts/rubik)
+  SIL Open Font License 1.1 — http://scripts.sil.org/OFL
+
+Icônes Phosphor (dans index.html et connexion.html)
+  Copyright (c) 2023 Phosphor Icons (https://phosphoricons.com)
+  Licence MIT

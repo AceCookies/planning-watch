@@ -1,33 +1,32 @@
-# === SECRETS - NE JAMAIS COMMITER ===
-.env
-.env.*
-oauth_client.json
-token.json
-*.token
+# Liste blanche : TOUT est ignoré, sauf les fichiers du programme ci-dessous.
+# Un fichier personnel (planning, bulletin, mot de passe…) ne peut donc pas
+# partir sur GitHub par erreur, même avec « git add -A ».
+*
 
-# === DONNÉES RH PRIVÉES (nom, matricule, salaires) ===
-emargement.json
-paie_mensuelle.json
-verif_paie.json
-notes_historique.json
-notes_seen.json
-planning_state.json
-annotations.json
-status_stats.json
-status_message_id.txt
-releves/
-releves*.zip
-bulletins/
-*.pdf
+!.gitignore
+!README.md
+!VERSION
+!requirements.txt
+!.env.example
+!installer.sh
+!update.sh
+!planning-dashboard.service
 
-# === LOGS & CACHE ===
-*.log
-cron.log
-__pycache__/
-*.pyc
-venv/
-dashboard.html
+!planning_watch.py
+!dashboard.py
+!serve_dashboard.py
+!contexte.py
+!paie.py
+!bulletins.py
+!maj_releves.py
+!cycle_predict.py
+!reglages.py
+!stockage.py
+!versions.py
+!agenda_ics.py
+!demo.py
 
-# === DIVERS ===
-_archive/
-*.b64
+!static/
+!static/*
+!docs/
+!docs/*.png
